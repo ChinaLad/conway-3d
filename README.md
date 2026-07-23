@@ -14,6 +14,8 @@ This approach achieves 40+ FPS for grids of size 256^3, which is more than
 ![](images/3d_conway_demo2.png)
 ![](images/3d_conway_demo4.png)
 
+Additional info on my [website](https://chinalad.github.io/projects/3d_conway.html).
+
 ## Getting Started
 Below are the steps in order to get the program running on your machine (hopefully):
 1. Clone the repo
