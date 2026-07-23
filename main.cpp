@@ -1,6 +1,9 @@
 #include <fstream>
 
 #include <iostream>
+#include <string>
+#include <sstream>
+#include <algorithm>
 #include "include/glad/gl.h"
 #include <GLFW/glfw3.h>
 
@@ -24,6 +27,11 @@ uint32_t birthMask6 = 0x00000040; // fertility F
 // E 4-5, F 5-5
 uint32_t surviveMask5 = 0x00000030; // environment E
 uint32_t birthMask7 = 0x00000020; // fertility F
+
+uint32_t SURVIVE = surviveMask13_26;
+uint32_t BIRTH = birthMask14_19;
+
+float PROBABILITY = 0.5f;
 
 void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
     glViewport(0, 0, width, height);
@@ -51,7 +59,94 @@ void seedGrid3D(GLuint textureID, float p) {
     glBindTexture(GL_TEXTURE_3D, 0);
 }
 
-int main() {
+uint32_t parseMask(const char* ruleStr) {
+    if (!ruleStr) return 0;
+
+    std::string str(ruleStr);
+
+    str.erase(std::remove(str.begin(), str.end(), ' '), str.end());
+
+    uint32_t mask = 0;
+    std::stringstream ss(str);
+    std::string token;
+
+    try {
+        while (std::getline(ss, token, ',')) {
+            if (token.empty()) continue;
+
+            size_t dashPos = token.find('-');
+            if (dashPos != std::string::npos) {
+                // rabge case
+                int start = std::stoi(token.substr(0, dashPos));
+                int end   = std::stoi(token.substr(dashPos + 1));
+
+                // ensure we don't exceed the 27-bit limit or go backwards
+                for (int i = start; i <= end; ++i) {
+                    if (i >= 0 && i < 27) {
+                        mask |= (1u << i); // set i-th bit to 1
+                    }
+                }
+            } else {
+                // single number case
+                int val = std::stoi(token);
+                if (val >= 0 && val < 32) {
+                    mask |= (1u << val);
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "WARNING: Malformed rule string '" << ruleStr << "'. Error: " << e.what() << std::endl;
+    }
+
+    return mask;
+}
+
+int main(const int argc, char* argv[]) {
+    // receive arguments
+    for (int i = 1; i < argc; i++) {
+        if (argc == 2 && (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)) {
+            std::cout << R"(Conway-3D: GPU-Accelerated Cellular Automata Simulator
+
+A high-performance 3D Game of LIfe engine. Uses OpenGL compute shaders
+to simulate the grid and raymarching for real-time volumetric rendering.
+
+USAGE:
+    conway-3d [OPTIONS]
+
+OPTIONS:
+    -h, --help              Show this help message and exit.
+    -d, --dim <W> <H> <D>   Set the grid dimensions (Width, Height, Depth).
+                            For optimal GPU performance, use powers of 2.
+                            (Default: 256 x 256 x 256)
+    -s, --survival <RULES>  Neighbor counts required for a cell to survive.
+                            Format: numbers and ranges (e.g., "4", "2-5, 7").
+    -b, --birth <RULES>     Neighbor counts required for a dead cell to spawn.
+                            Format: numbers and ranges (e.g., "5", "4-5")
+    -p, -prob <FLOAT>       Initial random spawn probability (0.0 to 1.0).
+                            (Default: 0.5)
+
+EXAMPLES:
+    conway-3d -d 512 512 512 -p 0.3
+    conway-3d -s "4-5" -b "5" -p 0.1
+)" << std::endl;
+            return 0;
+        }
+        if (argc - i >= 4 && (std::strcmp(argv[i], "--dim") == 0 || std::strcmp(argv[i], "-d") == 0)) {
+            GRID_WIDTH = atoi(argv[++i]);
+            GRID_HEIGHT = atoi(argv[++i]);
+            GRID_DEPTH = atoi(argv[++i]);
+        }
+        if (argc - i >= 2 && (std::strcmp(argv[i], "--survival") == 0 || std::strcmp(argv[i], "-s") == 0)) {
+            SURVIVE = parseMask(argv[++i]);
+        }
+        if (argc - i >= 2 && (std::strcmp(argv[i], "--birth") == 0 || std::strcmp(argv[i], "-b") == 0)) {
+            BIRTH = parseMask(argv[++i]);
+        }
+        if (argc - i >= 2 && (std::strcmp(argv[i], "--prob") == 0 || std::strcmp(argv[i], "-p") == 0)) {
+            PROBABILITY = atof(argv[++i]);
+        }
+    }
+
     glfwInit(); // initialize GLFW
     glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);
     // specify which OpenGL version to use
@@ -60,11 +155,10 @@ int main() {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE); // core profile
 
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
     GLFWwindow* window = glfwCreateWindow(
         SCREEN_WIDTH, // width
         SCREEN_HEIGHT, // height
-        "Basic window", // window title
+        "Conway-3D", // window title
         nullptr, // monitor for fullscreen mode, or nullptr for windowed mode
         nullptr // window whose context to share resources with
     );
@@ -118,7 +212,7 @@ int main() {
     std::cout << "Textures successfully loaded." << std::endl;
 
     std::cout << "Seeding texture..." << std::endl;
-    seedGrid3D(textureA.id_, 0.5f);
+    seedGrid3D(textureA.id_, PROBABILITY);
     std::cout << "Texture successfully seeded." << std::endl;
 
     int simFrame = 0;
@@ -153,8 +247,8 @@ int main() {
         if (currentTime - lastSimTime >= simUpdateRate) {
             computeShader.activateShader();
 
-            glUniform1ui(glGetUniformLocation(computeShader.id_, "surviveRules"), surviveMask13_26);
-            glUniform1ui(glGetUniformLocation(computeShader.id_, "birthRules"), birthMask14_19);
+            glUniform1ui(glGetUniformLocation(computeShader.id_, "surviveRules"), SURVIVE);
+            glUniform1ui(glGetUniformLocation(computeShader.id_, "birthRules"), BIRTH);
 
             // find which texture is the current and which the next state of the grid
             GLuint readTexture = (simFrame % 2 == 0) ? textureA.id_ : textureB.id_;
@@ -216,7 +310,7 @@ int main() {
 
             std::cout << "GPU Compute: " << computeMs << " ms | GPU Render: " << renderMs << " ms" << std::endl;
 
-            glfwSetWindowTitle(window, ("FPS: " + std::to_string(renderFrames)).c_str());
+            glfwSetWindowTitle(window, ("Conway 3D | FPS: " + std::to_string(renderFrames)).c_str());
             renderFrames = 0;
             lastFpsTime = currentTime;
         }
