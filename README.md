@@ -22,11 +22,15 @@ git clone https://github.com/ChinaLad/conway-3d.git
 ```
 2. Make the project
 ```sh
-cd conway-3d/
-cmake
+cd cmake-build-debug
+cmake ..
 ```
 4.  Run the program
 ```sh
-cd cmake/build/debug/
-./openGLArticle
+./conway-3d
+```
+
+There is also a help menu reachable by running
+```sh
+./conway-3d -h
 ```
