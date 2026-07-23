@@ -1,0 +1,95 @@
+#version 450 core
+// define the size of a workgroup
+layout (local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+// textures
+layout (binding = 0) uniform usampler3D inputGrid;
+layout (binding = 1, r8ui) uniform writeonly  uimage3D outputGrid;
+
+// survive & birth rules that are stored as 2 unsigned integers
+uniform uint surviveRules;
+uniform uint birthRules;
+
+shared uint localGrid[1000]; // load 10x10x10 workgroup + halo
+
+shared uint blockHasLife;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0) {
+        blockHasLife = 0u;
+    }
+
+    memoryBarrierShared();
+    barrier();
+
+    ivec3 dim = textureSize(inputGrid, 0);
+
+    for (uint i = gl_LocalInvocationIndex; i < 1000u; i += 512u) {
+        // convert 1D shared memory index (0-999) to a 3D local coordinate (0-9)
+        int lx = int(i % 10u);
+        int ly = int((i / 10u) % 10u);
+        int lz = int(i / 100u);
+
+        // find the absolute top-left-front corner of this workgroup's halo
+        ivec3 groupBase = ivec3(gl_WorkGroupID * uvec3(8)) - ivec3(1);
+
+        // map to global texture coordinates with Toroidal Wrapping
+        ivec3 readPos = (groupBase + ivec3(lx, ly, lz) + dim) & (dim - 1);
+
+        uint val = texelFetch(inputGrid, readPos, 0).r;
+        localGrid[i] = val;
+
+        if ((val & 1u) == 1u) {
+            atomicOr(blockHasLife, 1u);
+        }
+    }
+
+    memoryBarrierShared();
+    barrier();
+
+    // get the 3D coords for which this thread is rsponsible for
+    ivec3 pos = ivec3(gl_GlobalInvocationID.xyz);
+
+    // check if we are outside the texture bounds
+    if (pos.x >= dim.x || pos.y >= dim.y || pos.z >= dim.z) {
+        return;
+    }
+
+    if (blockHasLife == 0u) {
+        return;
+    }
+
+    // Precomputed 1D offsets for the 26 neighbors in a 10x10x10 grid
+    const int offsets[26] = int[26](
+    -111, -110, -109, -101, -100, -99, -91, -90, -89, // Z = -1
+    -11,  -10,   -9,   -1,          1,   9,   10,   11, // Z = 0
+    89,   90,   91,   99,  100,  101, 109,  110,  111  // Z = 1
+    );
+
+    ivec3 localPos = ivec3(gl_LocalInvocationID) + ivec3(1);
+
+    // Use integer math to prevent uint/int casting conflicts
+    int centerIdx = localPos.x + (localPos.y * 10) + (localPos.z * 100);
+
+    // 1. Unrolled, branchless neighbor counting
+    uint aliveNeighbors = 0;
+    for (int i = 0; i < 26; i++) {
+        aliveNeighbors += (localGrid[centerIdx + offsets[i]] & 1u);
+    }
+
+    // 2. Branchless State Evaluation
+    uint currentState = localGrid[centerIdx] & 1u;
+
+    uint surviveBit = (surviveRules >> aliveNeighbors) & 1u;
+    uint birthBit   = (birthRules >> aliveNeighbors) & 1u;
+
+    // If current == 1, it multiplies surviveBit by 1 and birthBit by 0.
+    // If current == 0, it multiplies surviveBit by 0 and birthBit by 1.
+    uint nextState = (currentState * surviveBit) | ((1u - currentState) * birthBit);
+
+    // 3. Scatter Write
+    if (nextState == 1u) {
+        uint outputData = (aliveNeighbors << 1) | nextState;
+        imageStore(outputGrid, pos, uvec4(outputData, 0, 0, 0));
+    }
+}
