@@ -10,6 +10,9 @@ layout (binding = 0) uniform usampler3D gridVolume;
 
 #define GRID_SIZE 512
 
+//vec4 background = vec4(0.05, 0.05, 0.08, 1.0);
+vec4 background = vec4(0.0, 0.0, 0.0, 1.0);
+
 // calculate points at which the ray enters & exits the grid bounding box
 vec2 intersectAABB(vec3 rayOrigin, vec3 rayDirection, vec3 boxMin, vec3 boxMax) {
    vec3 tMin = (boxMin - rayOrigin) / rayDirection;
@@ -70,7 +73,7 @@ void main()
 
    // if ray misses the box we just draw the background
    if (tFar < 0.0 || tNear > tFar) {
-      FragColor = vec4(0.05, 0.05, 0.08, 1.0);
+      FragColor = background;
       return;
    }
 
@@ -137,7 +140,8 @@ void main()
       float heat = clamp(float(neighbors) / 26.0 * 1.5, 0.0, 1.0);
 
       // neighbor-driven color
-      vec3 baseColor = mix(vec3(0.2, 0.8, 0.9), vec3(0.9, 0.2, 0.1), heat*0.8);
+//      vec3 baseColor = mix(vec3(0.2, 0.8, 0.9), vec3(0.9, 0.2, 0.1), heat*0.8);
+      vec3 baseColor = mix(vec3(0.8, 0.8, 0.8), vec3(0.1, 0.1, 0.1), heat*0.2);
 
       // direcitonal light
       vec3 sunDirection = normalize(vec3(-0.8, -1.0, -0.3));
@@ -153,9 +157,9 @@ void main()
 
       // distance fog
        float fogFactor = exp(-dist * 0.0005);
-      finalColor = mix(vec4(0.05, 0.05, 0.08, 1.0).rgb, finalColor, clamp(fogFactor, 0.0, 1.0));
+      finalColor = mix(background.rgb, finalColor, clamp(fogFactor, 0.0, 1.0));
       FragColor = vec4(finalColor, 1.0);
    } else {
-      FragColor = vec4(0.05, 0.05, 0.08, 1.0); // backgroung color
+      FragColor = background; // backgroung color
    }
 }

@@ -27,7 +27,14 @@ public:
 
     // movement speed & sensitivity of the camera
     float speed_ = 0.8f;
-    float sensitivity_ = 1.0f;
+    float sensitivity_ = 0.1f;
+
+    // TODO: temporary
+    float yaw_ = -135.0f;
+    float pitch_ = -35.26f;
+
+    float lastX_ = 0.0f;
+    float lastY_ = 0.0f;
 
     bool firstClick_ = true;
 
@@ -75,10 +82,10 @@ public:
             // move camera right on D press
             position_ += speed_ * glm::normalize(glm::cross(orientation_, up_));
         }
-        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
-            // move camera up on SPACE press
-            position_ += speed_ * up_;
-        }
+        // if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
+        //     // move camera up on SPACE press
+        //     position_ += speed_ * up_;
+        // }
         if (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) {
             // move camera down on Left CTRL press
             position_ -= speed_ * up_;
@@ -91,30 +98,70 @@ public:
         // mouse input
         if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
-
-            if (firstClick_) {
-                glfwSetCursorPos(window, (width_ / 2), (height_ / 2));
-                firstClick_ = false;
-            }
-
             double mouseX, mouseY;
             glfwGetCursorPos(window, &mouseX, &mouseY);
 
-            float rotX = sensitivity_ * (float) (mouseY - (height_ / 2)) / height_;
-            float rotY = sensitivity_ * (float) (mouseX - (width_ / 2)) / width_;
-
-            glm::vec3 newOrientation = glm::rotate(
-                orientation_, glm::radians(-rotX),
-                glm::normalize(glm::cross(orientation_, up_)));
-            if (abs(glm::angle(newOrientation, up_) - glm::radians(90.0f)) <= glm::radians(85.0f)) {
-                orientation_ = newOrientation;
+            if (firstClick_) {
+                lastX_ = mouseX;
+                lastY_ = mouseY;
+                firstClick_ = false;
             }
 
-            // rotates left & right
-            orientation_ = glm::rotate(orientation_, glm::radians(-rotY), up_);
+            // 1. Calculate how much the mouse moved since the last frame
+            float xoffset = (float)mouseX - lastX_;
+            float yoffset = lastY_ - (float)mouseY; // Reversed: y-coordinates range from bottom to top
 
-            // keep mouse pointer in the middle
-            glfwSetCursorPos(window, (width_ / 2), (height_ / 2));
+            // 2. Update last positions for the next frame
+            lastX_ = (float)mouseX;
+            lastY_ = (float)mouseY;
+
+            // 3. Apply your sensitivity (a good starting value is usually 0.1f)
+            xoffset *= sensitivity_;
+            yoffset *= sensitivity_;
+
+            // 4. Update the yaw and pitch
+            yaw_ += xoffset;
+            pitch_ += yoffset;
+
+            // 5. Constrain the pitch so the screen doesn't do a full 360-degree flip
+            if (pitch_ > 89.0f)
+                pitch_ = 89.0f;
+            if (pitch_ < -89.0f)
+                pitch_ = -89.0f;
+
+            // 6. Calculate the new orientation vector based on the updated angles
+            glm::vec3 front;
+            front.x = cos(glm::radians(yaw_)) * cos(glm::radians(pitch_));
+            front.y = sin(glm::radians(pitch_));
+            front.z = sin(glm::radians(yaw_)) * cos(glm::radians(pitch_));
+
+            // 7. Update orientation_
+            orientation_ = glm::normalize(front);
+            // glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
+            //
+            // if (firstClick_) {
+            //     glfwSetCursorPos(window, (width_ / 2), (height_ / 2));
+            //     firstClick_ = false;
+            // }
+            //
+            // double mouseX, mouseY;
+            // glfwGetCursorPos(window, &mouseX, &mouseY);
+            //
+            // float rotX = sensitivity_ * (float) (mouseY - (height_ / 2)) / height_;
+            // float rotY = sensitivity_ * (float) (mouseX - (width_ / 2)) / width_;
+            //
+            // glm::vec3 newOrientation = glm::rotate(
+            //     orientation_, glm::radians(-rotX),
+            //     glm::normalize(glm::cross(orientation_, up_)));
+            // if (abs(glm::angle(newOrientation, up_) - glm::radians(90.0f)) <= glm::radians(85.0f)) {
+            //     orientation_ = newOrientation;
+            // }
+            //
+            // // rotates left & right
+            // orientation_ = glm::rotate(orientation_, glm::radians(-rotY), up_);
+            //
+            // // keep mouse pointer in the middle
+            // glfwSetCursorPos(window, (width_ / 2), (height_ / 2));
         } else if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_RELEASE) {
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
             firstClick_ = true;

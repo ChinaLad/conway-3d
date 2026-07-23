@@ -11,7 +11,7 @@
 #include <random>
 
 int SCREEN_WIDTH = 960, SCREEN_HEIGHT = 960;
-int GRID_WIDTH = 512, GRID_HEIGHT = 512, GRID_DEPTH = 512;
+int GRID_WIDTH = 256, GRID_HEIGHT = 256, GRID_DEPTH = 256;
 
 // E 13-26, F 14-19, spawn 50%
 uint32_t surviveMask13_26 = 0x07ffe000;
@@ -53,16 +53,14 @@ void seedGrid3D(GLuint textureID, float p) {
 
 int main() {
     glfwInit(); // initialize GLFW
-
-    glfwSetErrorCallback([](int error, const char* description) {
-        fprintf(stderr, "GLFW Error (%d): %s\n", error, description);
-    });
-
+    glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);
     // specify which OpenGL version to use
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4); // version 4.x
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5); // version x.5
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE); // core profile
 
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    GLFWmonitor* monitor = glfwGetPrimaryMonitor();
     GLFWwindow* window = glfwCreateWindow(
         SCREEN_WIDTH, // width
         SCREEN_HEIGHT, // height
@@ -84,6 +82,7 @@ int main() {
     std::cout << "Loading Glad..." << std::endl;
     // load glad and check for errors
     if (!gladLoadGL(glfwGetProcAddress)) {
+        std::cerr << "CRITICAL: GLAD Loading Failed!" << std::endl;
         return -1;
     }
     std::cout << "Glad successfully loaded" << std::endl;
@@ -119,7 +118,7 @@ int main() {
     std::cout << "Textures successfully loaded." << std::endl;
 
     std::cout << "Seeding texture..." << std::endl;
-    seedGrid3D(textureA.id_, 0.2f);
+    seedGrid3D(textureA.id_, 0.5f);
     std::cout << "Texture successfully seeded." << std::endl;
 
     int simFrame = 0;
@@ -128,14 +127,25 @@ int main() {
     double lastFpsTime = glfwGetTime();
     double simUpdateRate = 1.0 / 15.0;
 
-    Camera camera(SCREEN_WIDTH, SCREEN_HEIGHT, glm::vec3(1.0f * GRID_DEPTH, 1.0f * GRID_DEPTH, 1.0f * GRID_DEPTH));
+    // Camera camera(SCREEN_WIDTH, SCREEN_HEIGHT, glm::vec3(1.0f * GRID_DEPTH, 1.0f * GRID_DEPTH, 1.0f * GRID_DEPTH));
+    Camera camera(SCREEN_WIDTH, SCREEN_HEIGHT, glm::vec3(0.0f, 0.0f, 0.0f));
 
-    GLuint timeQueries[2];
-    glGenQueries(2, timeQueries);
+    // GLuint timeQueries[2];
+    // glGenQueries(2, timeQueries);
+    bool pause = true, first_pass = true;
 
     while (!glfwWindowShouldClose(window)) {
-        // SIMULATION PASS
         camera.inputs(window);
+        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
+            pause = !pause;
+            first_pass = !first_pass;
+        }
+        if (pause && !first_pass) {
+            glfwPollEvents();
+            continue;
+        }
+        // SIMULATION PASS
+        //camera.inputs(window);
         double currentTime = glfwGetTime();
 
         glBindTexture(GL_TEXTURE_3D, 0);
@@ -143,8 +153,8 @@ int main() {
         if (currentTime - lastSimTime >= simUpdateRate) {
             computeShader.activateShader();
 
-            glUniform1ui(glGetUniformLocation(computeShader.id_, "surviveRules"), surviveMask5_7);
-            glUniform1ui(glGetUniformLocation(computeShader.id_, "birthRules"), birthMask6);
+            glUniform1ui(glGetUniformLocation(computeShader.id_, "surviveRules"), surviveMask13_26);
+            glUniform1ui(glGetUniformLocation(computeShader.id_, "birthRules"), birthMask14_19);
 
             // find which texture is the current and which the next state of the grid
             GLuint readTexture = (simFrame % 2 == 0) ? textureA.id_ : textureB.id_;
@@ -159,10 +169,10 @@ int main() {
             uint32_t clearVal = 0;
             glClearTexImage(writeTexture, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE, &clearVal);
 
-            glBeginQuery(GL_TIME_ELAPSED, timeQueries[0]);
+            // glBeginQuery(GL_TIME_ELAPSED, timeQueries[0]);
             glDispatchCompute(GRID_WIDTH / 8, GRID_HEIGHT / 8, GRID_DEPTH / 8);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
-            glEndQuery(GL_TIME_ELAPSED);
+            // glEndQuery(GL_TIME_ELAPSED);
 
             simFrame++;
             lastSimTime = currentTime;
@@ -183,10 +193,10 @@ int main() {
         glUniform2f(glGetUniformLocation(renderShader.id_, "resolution"), (float)currentWindowWidth, (float)currentWindowHeight);
         glUniform1i(glGetUniformLocation(renderShader.id_, "gridVolume"), 0);
 
-        glBeginQuery(GL_TIME_ELAPSED, timeQueries[1]);
+        // glBeginQuery(GL_TIME_ELAPSED, timeQueries[1]);
         emptyVAO.bind();
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        glEndQuery(GL_TIME_ELAPSED);
+        // glEndQuery(GL_TIME_ELAPSED);
 
         glfwSwapBuffers(window); // swap buffers (displays newly rendered frame)
         glfwPollEvents(); // process inputs
@@ -197,8 +207,8 @@ int main() {
             GLuint64 renderTimeNs = 0;
 
             // Pull the nanosecond timings from the GPU
-            glGetQueryObjectui64v(timeQueries[0], GL_QUERY_RESULT, &computeTimeNs);
-            glGetQueryObjectui64v(timeQueries[1], GL_QUERY_RESULT, &renderTimeNs);
+            // glGetQueryObjectui64v(timeQueries[0], GL_QUERY_RESULT, &computeTimeNs);
+            // glGetQueryObjectui64v(timeQueries[1], GL_QUERY_RESULT, &renderTimeNs);
 
             // Convert nanoseconds to milliseconds
             double computeMs = computeTimeNs / 1000000.0;
@@ -210,6 +220,7 @@ int main() {
             renderFrames = 0;
             lastFpsTime = currentTime;
         }
+        first_pass = false;
     }
 
     std::cout << "Window closed." << std::endl;
