@@ -24,8 +24,10 @@ git clone https://github.com/ChinaLad/conway-3d.git
 ```
 2. Make the project
 ```sh
-cd cmake-build-debug
+mkdir build
+cd build
 cmake ..
+make
 ```
 4.  Run the program
 ```sh
