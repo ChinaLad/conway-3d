@@ -99,8 +99,8 @@ int main() {
 
     // load, compile, and activate shaders
     std::cout << "Loading shaders..." << std::endl;
-    RenderShader renderShader("resources/shaders/fullscreen.vert", "resources/shaders/raymarch.frag");
-    ComputeShader computeShader("resources/shaders/simulation_2.comp");
+    RenderShader renderShader("../resources/shaders/fullscreen.vert", "../resources/shaders/raymarch.frag");
+    ComputeShader computeShader("../resources/shaders/simulation_2.comp");
     std::cout << "Shaders successfully loaded." << std::endl;
 
     // create & bind VAO
@@ -130,8 +130,8 @@ int main() {
     // Camera camera(SCREEN_WIDTH, SCREEN_HEIGHT, glm::vec3(1.0f * GRID_DEPTH, 1.0f * GRID_DEPTH, 1.0f * GRID_DEPTH));
     Camera camera(SCREEN_WIDTH, SCREEN_HEIGHT, glm::vec3(0.0f, 0.0f, 0.0f));
 
-    // GLuint timeQueries[2];
-    // glGenQueries(2, timeQueries);
+    GLuint timeQueries[2];
+    glGenQueries(2, timeQueries);
     bool pause = true, first_pass = true;
 
     while (!glfwWindowShouldClose(window)) {
@@ -169,10 +169,10 @@ int main() {
             uint32_t clearVal = 0;
             glClearTexImage(writeTexture, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE, &clearVal);
 
-            // glBeginQuery(GL_TIME_ELAPSED, timeQueries[0]);
+            glBeginQuery(GL_TIME_ELAPSED, timeQueries[0]);
             glDispatchCompute(GRID_WIDTH / 8, GRID_HEIGHT / 8, GRID_DEPTH / 8);
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
-            // glEndQuery(GL_TIME_ELAPSED);
+            glEndQuery(GL_TIME_ELAPSED);
 
             simFrame++;
             lastSimTime = currentTime;
@@ -193,10 +193,10 @@ int main() {
         glUniform2f(glGetUniformLocation(renderShader.id_, "resolution"), (float)currentWindowWidth, (float)currentWindowHeight);
         glUniform1i(glGetUniformLocation(renderShader.id_, "gridVolume"), 0);
 
-        // glBeginQuery(GL_TIME_ELAPSED, timeQueries[1]);
+        glBeginQuery(GL_TIME_ELAPSED, timeQueries[1]);
         emptyVAO.bind();
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        // glEndQuery(GL_TIME_ELAPSED);
+        glEndQuery(GL_TIME_ELAPSED);
 
         glfwSwapBuffers(window); // swap buffers (displays newly rendered frame)
         glfwPollEvents(); // process inputs
@@ -207,8 +207,8 @@ int main() {
             GLuint64 renderTimeNs = 0;
 
             // Pull the nanosecond timings from the GPU
-            // glGetQueryObjectui64v(timeQueries[0], GL_QUERY_RESULT, &computeTimeNs);
-            // glGetQueryObjectui64v(timeQueries[1], GL_QUERY_RESULT, &renderTimeNs);
+            glGetQueryObjectui64v(timeQueries[0], GL_QUERY_RESULT, &computeTimeNs);
+            glGetQueryObjectui64v(timeQueries[1], GL_QUERY_RESULT, &renderTimeNs);
 
             // Convert nanoseconds to milliseconds
             double computeMs = computeTimeNs / 1000000.0;
