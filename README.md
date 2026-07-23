@@ -38,3 +38,13 @@ There is also a help menu reachable by running
 ```sh
 ./conway-3d -h
 ```
+
+## Roadmap
+
+- [ ] Improve the ability to pause and resume the simulation.
+- [ ] Add memory usage statistics.
+- [ ] Add movement hints.
+- [ ] Add the ability to place and remove cells.
+- [ ] Buy a faster GPU or further optimize the program.
+
+I'm open to any suggestions.
