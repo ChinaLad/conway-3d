@@ -1,4 +1,32 @@
 ## About The Project
+2D instances of the classic Conway's Game of Life are clichéd, 
+so I decided to make a high-performance, real-time 3D version built 
+using C++ and OpenGL.
 
+It leverages OpenGL's compute shader support to calculate the cell states 
+in parallel using the GPU. Additionally, the visualization is done using 
+ray marching for improved performance.
+
+This approach achieves 40+ FPS for grids of size 256^3, which is more than 
+16 million cells.
+
+![](images/3d_conway_demo1.png)
+![](images/3d_conway_demo2.png)
+![](images/3d_conway_demo4.png)
 
 ## Getting Started
+Below are the steps in order to get the program running on your machine (hopefully):
+1. Clone the repo
+```sh
+git clone https://github.com/ChinaLad/conway-3d.git
+```
+2. Make the project
+```sh
+cd conway-3d/
+cmake
+```
+4.  Run the program
+```sh
+cd cmake/build/debug/
+./openGLArticle
+```
