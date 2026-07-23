@@ -1,3 +1,0 @@
-/media/gamedrive/Programing/3D_Game_of_Life/cmake-build-debug/CMakeFiles/3D_Game_of_Life.dir
-/media/gamedrive/Programing/3D_Game_of_Life/cmake-build-debug/CMakeFiles/edit_cache.dir
-/media/gamedrive/Programing/3D_Game_of_Life/cmake-build-debug/CMakeFiles/rebuild_cache.dir
