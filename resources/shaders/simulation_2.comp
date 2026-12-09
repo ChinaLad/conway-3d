@@ -1,45 +1,153 @@
 #version 450 core
-// define the size of a workgroup
-layout (local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+// Each invocation updates one 4x4x2 brick (32 cells packed into a uint32).
+// Workgroup of 4x4x8 invocations covers 16x16x16 = 4,096 cells.
+layout (local_size_x = 4, local_size_y = 4, local_size_z = 8) in;
 
-// textures
 layout (binding = 0) uniform usampler3D inputGrid;
-layout (binding = 1, r8ui) uniform writeonly  uimage3D outputGrid;
+layout (binding = 1, r32ui) uniform writeonly uimage3D outputGrid;
 
-// survive & birth rules that are stored as 2 unsigned integers
+// 27-bit rule masks (bit k = 1 means k alive neighbors triggers survival/birth)
 uniform uint surviveRules;
 uniform uint birthRules;
 
-shared uint localGrid[1000]; // load 10x10x10 workgroup + halo
-
+// Shared memory halo: (4+2) x (4+2) x (8+2) = 6 x 6 x 10 = 360 uint32 words (1.44 KB)
+shared uint shGrid[360];
 shared uint blockHasLife;
 
+void sumX3(uint L, uint C, uint R, out uint s0, out uint s1) {
+    uint xm = ((C << 1u) & 0xEEEEEEEEu) | ((L >> 3u) & 0x11111111u);
+    uint xp = ((C >> 1u) & 0x77777777u) | ((R << 3u) & 0x88888888u);
+    uint t = xm ^ C;
+    s0 = t ^ xp;
+    s1 = (xm & C) | (xp & t);
+}
+
+uint shiftYMinus(uint c, uint down) {
+    return ((c << 4u) & 0xFFF0FFF0u) | ((down >> 12u) & 0x000F000Fu);
+}
+
+uint shiftYPlus(uint c, uint up) {
+    return ((c >> 4u) & 0x0FFF0FFFu) | ((up << 12u) & 0xF000F000u);
+}
+
+void sumY3(
+    uint d0, uint d1,
+    uint c0, uint c1,
+    uint u0, uint u1,
+    out uint y0, out uint y1, out uint y2, out uint y3
+) {
+    uint a0 = shiftYMinus(c0, d0);
+    uint a1 = shiftYMinus(c1, d1);
+    uint b0 = shiftYPlus(c0, u0);
+    uint b1 = shiftYPlus(c1, u1);
+
+    uint t0 = a0 ^ c0;
+    y0 = t0 ^ b0;
+    uint carry0 = (a0 & c0) | (b0 & t0);
+
+    uint t1 = a1 ^ c1;
+    uint s1 = t1 ^ b1;
+    uint c2a = (a1 & c1) | (b1 & t1);
+
+    y1 = s1 ^ carry0;
+    uint c2b = s1 & carry0;
+
+    y2 = c2a ^ c2b;
+    y3 = c2a & c2b;
+}
+
+uint shiftZMinus(uint c, uint back) {
+    return (c << 16u) | (back >> 16u);
+}
+
+uint shiftZPlus(uint c, uint front) {
+    return (c >> 16u) | (front << 16u);
+}
+
+void sumZ3(
+    uint bk0, uint bk1, uint bk2, uint bk3,
+    uint c0,  uint c1,  uint c2,  uint c3,
+    uint fr0, uint fr1, uint fr2, uint fr3,
+    out uint s0, out uint s1, out uint s2, out uint s3, out uint s4
+) {
+    uint a0 = shiftZMinus(c0, bk0); uint b0 = shiftZPlus(c0, fr0);
+    uint a1 = shiftZMinus(c1, bk1); uint b1 = shiftZPlus(c1, fr1);
+    uint a2 = shiftZMinus(c2, bk2); uint b2 = shiftZPlus(c2, fr2);
+    uint a3 = shiftZMinus(c3, bk3); uint b3 = shiftZPlus(c3, fr3);
+
+    // Carry-save compression of 3 4-bit numbers into p[0..3] + g[1..4]
+    uint t0 = a0 ^ c0; uint p0 = t0 ^ b0; uint g1 = (a0 & c0) | (b0 & t0);
+    uint t1 = a1 ^ c1; uint p1 = t1 ^ b1; uint g2 = (a1 & c1) | (b1 & t1);
+    uint t2 = a2 ^ c2; uint p2 = t2 ^ b2; uint g3 = (a2 & c2) | (b2 & t2);
+    uint t3 = a3 ^ c3; uint p3 = t3 ^ b3; uint g4 = (a3 & c3) | (b3 & t3);
+
+    // Ripple-carry add p + g (max sum is 27 < 32)
+    s0 = p0;
+    s1 = p1 ^ g1;
+    uint k2 = p1 & g1;
+
+    uint u2 = p2 ^ g2;
+    s2 = u2 ^ k2;
+    uint k3 = (p2 & g2) | (k2 & u2);
+
+    uint u3 = p3 ^ g3;
+    s3 = u3 ^ k3;
+    uint k4 = (p3 & g3) | (k3 & u3);
+
+    s4 = g4 ^ k4;
+}
+
+uint evalRule(uint rule, uint m00, uint m01, uint m10, uint m11, uint h[7]) {
+    uint res = 0u;
+    for (uint g = 0u; g < 7u; g++) {
+        uint nibble = (rule >> (g * 4u)) & 0xFu;
+        if (nibble != 0u) {
+            uint matchLow = 0u;
+            if ((nibble & 1u) != 0u) matchLow |= m00;
+            if ((nibble & 2u) != 0u) matchLow |= m01;
+            if ((nibble & 4u) != 0u) matchLow |= m10;
+            if ((nibble & 8u) != 0u) matchLow |= m11;
+            res |= (h[g] & matchLow);
+        }
+    }
+    return res;
+}
+
+uint loadSh(int x, int y, int z) {
+    return shGrid[x + y * 6 + z * 36];
+}
+
+void computeXYSlice(int cx, int cy, int z, out uint y0, out uint y1, out uint y2, out uint y3) {
+    uint d0, d1, c0, c1, u0, u1;
+    sumX3(loadSh(cx - 1, cy - 1, z), loadSh(cx, cy - 1, z), loadSh(cx + 1, cy - 1, z), d0, d1);
+    sumX3(loadSh(cx - 1, cy,     z), loadSh(cx, cy,     z), loadSh(cx + 1, cy,     z), c0, c1);
+    sumX3(loadSh(cx - 1, cy + 1, z), loadSh(cx, cy + 1, z), loadSh(cx + 1, cy + 1, z), u0, u1);
+    sumY3(d0, d1, c0, c1, u0, u1, y0, y1, y2, y3);
+}
+
 void main() {
-    if (gl_LocalInvocationIndex == 0) {
+    if (gl_LocalInvocationIndex == 0u) {
         blockHasLife = 0u;
     }
-
     memoryBarrierShared();
     barrier();
 
-    ivec3 dim = textureSize(inputGrid, 0);
+    ivec3 packedDim = textureSize(inputGrid, 0);
+    ivec3 groupBase = ivec3(gl_WorkGroupID) * ivec3(4, 4, 8) - ivec3(1);
 
-    for (uint i = gl_LocalInvocationIndex; i < 1000u; i += 512u) {
-        // convert 1D shared memory index (0-999) to a 3D local coordinate (0-9)
-        int lx = int(i % 10u);
-        int ly = int((i / 10u) % 10u);
-        int lz = int(i / 100u);
+    // Cooperatively load the 6x6x10 halo of packed uint32 bricks into shared memory
+    for (uint i = gl_LocalInvocationIndex; i < 360u; i += 128u) {
+        uint lz = i / 36u;
+        uint rem = i - lz * 36u;
+        uint ly = rem / 6u;
+        uint lx = rem - ly * 6u;
 
-        // find the absolute top-left-front corner of this workgroup's halo
-        ivec3 groupBase = ivec3(gl_WorkGroupID * uvec3(8)) - ivec3(1);
-
-        // map to global texture coordinates with Toroidal Wrapping
-        ivec3 readPos = (groupBase + ivec3(lx, ly, lz) + dim) & (dim - 1);
-
+        ivec3 readPos = (groupBase + ivec3(lx, ly, lz) + packedDim) % packedDim;
         uint val = texelFetch(inputGrid, readPos, 0).r;
-        localGrid[i] = val;
+        shGrid[i] = val;
 
-        if ((val & 1u) == 1u) {
+        // Avoid atomic contention once any thread finds an alive cell
+        if (val != 0u && blockHasLife == 0u) {
             atomicOr(blockHasLife, 1u);
         }
     }
@@ -47,49 +155,64 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    // get the 3D coords for which this thread is rsponsible for
-    ivec3 pos = ivec3(gl_GlobalInvocationID.xyz);
-
-    // check if we are outside the texture bounds
-    if (pos.x >= dim.x || pos.y >= dim.y || pos.z >= dim.z) {
+    ivec3 blockPos = ivec3(gl_GlobalInvocationID.xyz);
+    if (blockPos.x >= packedDim.x || blockPos.y >= packedDim.y || blockPos.z >= packedDim.z) {
         return;
     }
 
-    if (blockHasLife == 0u) {
+    // Fast path for empty 16x16x16 workgroup regions (unless 0-neighbor birth is active)
+    if (blockHasLife == 0u && (birthRules & 1u) == 0u) {
+        imageStore(outputGrid, blockPos, uvec4(0u, 0u, 0u, 0u));
         return;
     }
 
-    // Precomputed 1D offsets for the 26 neighbors in a 10x10x10 grid
-    const int offsets[26] = int[26](
-    -111, -110, -109, -101, -100, -99, -91, -90, -89, // Z = -1
-    -11,  -10,   -9,   -1,          1,   9,   10,   11, // Z = 0
-    89,   90,   91,   99,  100,  101, 109,  110,  111  // Z = 1
-    );
+    int cx = int(gl_LocalInvocationID.x) + 1;
+    int cy = int(gl_LocalInvocationID.y) + 1;
+    int cz = int(gl_LocalInvocationID.z) + 1;
 
-    ivec3 localPos = ivec3(gl_LocalInvocationID) + ivec3(1);
+    uint center = loadSh(cx, cy, cz);
 
-    // Use integer math to prevent uint/int casting conflicts
-    int centerIdx = localPos.x + (localPos.y * 10) + (localPos.z * 100);
+    // 1. Separable 3x3 XY sums for the 3 Z-slices
+    uint bk0, bk1, bk2, bk3;
+    uint c0,  c1,  c2,  c3;
+    uint fr0, fr1, fr2, fr3;
+    computeXYSlice(cx, cy, cz - 1, bk0, bk1, bk2, bk3);
+    computeXYSlice(cx, cy, cz,     c0,  c1,  c2,  c3);
+    computeXYSlice(cx, cy, cz + 1, fr0, fr1, fr2, fr3);
 
-    // 1. Unrolled, branchless neighbor counting
-    uint aliveNeighbors = 0;
-    for (int i = 0; i < 26; i++) {
-        aliveNeighbors += (localGrid[centerIdx + offsets[i]] & 1u);
-    }
+    // 2. Sum the 3 Z-slices -> 5-bit 3x3x3 total (0..27) for all 32 cells in parallel
+    uint s0, s1, s2, s3, s4;
+    sumZ3(bk0, bk1, bk2, bk3, c0, c1, c2, c3, fr0, fr1, fr2, fr3, s0, s1, s2, s3, s4);
 
-    // 2. Branchless State Evaluation
-    uint currentState = localGrid[centerIdx] & 1u;
+    // 3. Subtract self (center bit) -> exact 26-neighbor count (0..26)
+    uint n0 = s0 ^ center; uint b0 = (~s0) & center;
+    uint n1 = s1 ^ b0;     uint b1 = (~s1) & b0;
+    uint n2 = s2 ^ b1;     uint b2 = (~s2) & b1;
+    uint n3 = s3 ^ b2;     uint b3 = (~s3) & b2;
+    uint n4 = s4 ^ b3;
 
-    uint surviveBit = (surviveRules >> aliveNeighbors) & 1u;
-    uint birthBit   = (birthRules >> aliveNeighbors) & 1u;
+    // 4. Bit-parallel 5-variable rule evaluation across all 32 cells
+    uint m00 = (~n1) & (~n0);
+    uint m01 = (~n1) & n0;
+    uint m10 = n1 & (~n0);
+    uint m11 = n1 & n0;
 
-    // If current == 1, it multiplies surviveBit by 1 and birthBit by 0.
-    // If current == 0, it multiplies surviveBit by 0 and birthBit by 1.
-    uint nextState = (currentState * surviveBit) | ((1u - currentState) * birthBit);
+    uint n4_0 = ~n4;
+    uint n3_0 = ~n3;
+    uint n2_0 = ~n2;
 
-    // 3. Scatter Write
-    if (nextState == 1u) {
-        uint outputData = (aliveNeighbors << 1) | nextState;
-        imageStore(outputGrid, pos, uvec4(outputData, 0, 0, 0));
-    }
+    uint h[7];
+    h[0] = n4_0 & n3_0 & n2_0;
+    h[1] = n4_0 & n3_0 & n2;
+    h[2] = n4_0 & n3   & n2_0;
+    h[3] = n4_0 & n3   & n2;
+    h[4] = n4   & n3_0 & n2_0;
+    h[5] = n4   & n3_0 & n2;
+    h[6] = n4   & n3   & n2_0;
+
+    uint surviveMask = evalRule(surviveRules, m00, m01, m10, m11, h);
+    uint birthMask   = evalRule(birthRules,   m00, m01, m10, m11, h);
+    uint nextWord    = (center & surviveMask) | ((~center) & birthMask);
+
+    imageStore(outputGrid, blockPos, uvec4(nextWord, 0u, 0u, 0u));
 }

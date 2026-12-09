@@ -89,25 +89,29 @@ void key_callback(GLFWwindow* window, int key, int /*scancode*/, int action, int
     }
 }
 
-void seedGrid3D(GLuint textureID, float p) {
+void seedGrid3D(GLuint textureID, int packedWidth, int packedHeight, int packedDepth, float p) {
     std::random_device rd;
     std::mt19937 gen(rd());
     std::bernoulli_distribution seed(p);
 
-    size_t totalCells = (size_t)GRID_WIDTH * GRID_HEIGHT * GRID_DEPTH;
-    std::vector<uint8_t> initialData(totalCells, 0);
+    size_t totalWords = static_cast<size_t>(packedWidth) * packedHeight * packedDepth;
+    std::vector<uint32_t> initialData(totalWords, 0u);
 
-    for (size_t i = 0; i < totalCells; i++) {
-        if (seed(gen)) {
-            initialData[i] = 1;
+    for (size_t i = 0; i < totalWords; i++) {
+        uint32_t word = 0u;
+        for (uint32_t bit = 0; bit < 32u; bit++) {
+            if (seed(gen)) {
+                word |= (1u << bit);
+            }
         }
+        initialData[i] = word;
     }
 
     glBindTexture(GL_TEXTURE_3D, textureID);
     glTexSubImage3D(GL_TEXTURE_3D, 0,
         0, 0, 0,
-        GRID_WIDTH, GRID_HEIGHT, GRID_DEPTH,
-        GL_RED_INTEGER, GL_UNSIGNED_BYTE, initialData.data());
+        packedWidth, packedHeight, packedDepth,
+        GL_RED_INTEGER, GL_UNSIGNED_INT, initialData.data());
     glBindTexture(GL_TEXTURE_3D, 0);
 }
 
@@ -261,18 +265,40 @@ CONTROLS:
     VAO emptyVAO;
     emptyVAO.bind();
 
+    // Ensure dimensions are valid for 4x4x2 bit-packing
+    auto alignUp = [](int value, int alignment) {
+        value = std::max(value, alignment);
+        return ((value + alignment - 1) / alignment) * alignment;
+    };
+    const int alignedW = alignUp(GRID_WIDTH, 4);
+    const int alignedH = alignUp(GRID_HEIGHT, 4);
+    const int alignedD = alignUp(GRID_DEPTH, 2);
+    if (alignedW != GRID_WIDTH || alignedH != GRID_HEIGHT || alignedD != GRID_DEPTH) {
+        std::cout << "Adjusted grid dimensions to " << alignedW << " x " << alignedH << " x " << alignedD
+                  << " to align with 4x4x2 bit-packing." << std::endl;
+        GRID_WIDTH = alignedW;
+        GRID_HEIGHT = alignedH;
+        GRID_DEPTH = alignedD;
+    }
+
+    const int packedWidth = GRID_WIDTH / 4;
+    const int packedHeight = GRID_HEIGHT / 4;
+    const int packedDepth = GRID_DEPTH / 2;
+
     // textures
     std::cout << "Loading textures..." << std::endl;
 
-    // create 2 3D textures, so one is the current grid state, and
-    // we use it to calculate the next grid state on the other 3D texture,
-    // then we swap them and repeat
-    Texture3D textureA(GRID_WIDTH, GRID_HEIGHT, GRID_DEPTH);
-    Texture3D textureB(GRID_WIDTH, GRID_HEIGHT, GRID_DEPTH);
-    std::cout << "Textures successfully loaded." << std::endl;
+    // create 2 bit-packed 3D textures (4x4x2 cells per uint32), so one is the
+    // current grid state and we calculate the next grid state on the other
+    Texture3D textureA(packedWidth, packedHeight, packedDepth);
+    Texture3D textureB(packedWidth, packedHeight, packedDepth);
+    std::cout << "Textures successfully loaded (" << packedWidth << "x" << packedHeight << "x" << packedDepth
+              << " packed uint32 bricks, "
+              << (static_cast<double>(packedWidth) * packedHeight * packedDepth * sizeof(uint32_t) / (1024.0 * 1024.0))
+              << " MB per buffer)." << std::endl;
 
     std::cout << "Seeding texture..." << std::endl;
-    seedGrid3D(textureA.id_, PROBABILITY);
+    seedGrid3D(textureA.id_, packedWidth, packedHeight, packedDepth, PROBABILITY);
     std::cout << "Texture successfully seeded." << std::endl;
 
     int simFrame = 0;
@@ -338,14 +364,15 @@ CONTROLS:
             // bind textures for reading or writing
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_3D, readTexture);
-            glBindImageTexture(1, writeTexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R8UI);
+            glBindImageTexture(1, writeTexture, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_R32UI);
 
-            // dispatch compute groups
-            uint32_t clearVal = 0;
-            glClearTexImage(writeTexture, 0, GL_RED_INTEGER, GL_UNSIGNED_BYTE, &clearVal);
-
+            // dispatch compute groups (each thread computes a 4x4x2 brick; workgroup is 4x4x8 bricks = 16x16x16 cells)
             glBeginQuery(GL_TIME_ELAPSED, timeQueries[0]);
-            glDispatchCompute(GRID_WIDTH / 8, GRID_HEIGHT / 8, GRID_DEPTH / 8);
+            glDispatchCompute(
+                (packedWidth + 3) / 4,
+                (packedHeight + 3) / 4,
+                (packedDepth + 7) / 8
+            );
             glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
             glEndQuery(GL_TIME_ELAPSED);
             hasComputeQuery = true;
